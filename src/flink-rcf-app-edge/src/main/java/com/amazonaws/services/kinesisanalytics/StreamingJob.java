@@ -8,6 +8,7 @@ import com.amazon.randomcutforest.runner.LineTransformer;
 
 import com.amazonaws.services.kinesisanalytics.operators.AnomalyDetector;
 import com.amazonaws.services.kinesisanalytics.operators.AnomalyJsonToStringPayloadFn;
+import com.amazonaws.services.kinesisanalytics.protocol.AnomalyScoreResult;
 import com.amazonaws.services.kinesisanalytics.runtime.KinesisAnalyticsRuntime;
 import com.amazonaws.services.kinesisanalytics.utils.ParameterToolUtils;
 import com.amazonaws.services.streammanager.StreamManagerSink;
@@ -54,7 +55,7 @@ public class StreamingJob extends AnomalyDetector {
 
 		@Override
 		public List<String> getEmptyResultValue() {
-			return Collections.singletonList("NA");
+			return Collections.singletonList(AnomalyScoreResult.SENTINEL_VALUE);
 		}
 
 		@Override

@@ -9,6 +9,7 @@ import com.amazonaws.services.kinesisanalytics.flink.connectors.producer.FlinkKi
 import com.amazonaws.services.kinesisanalytics.operators.AnomalyDetector;
 import com.amazonaws.services.kinesisanalytics.operators.AnomalyJsonToTimestreamPayloadFn;
 import com.amazonaws.services.kinesisanalytics.operators.CountMeasuresWindowFunction;
+import com.amazonaws.services.kinesisanalytics.protocol.AnomalyScoreResult;
 import com.amazonaws.services.kinesisanalytics.runtime.KinesisAnalyticsRuntime;
 import com.amazonaws.services.kinesisanalytics.utils.ParameterToolUtils;
 import com.amazonaws.services.timestream.TimestreamSink;
@@ -64,7 +65,7 @@ public class StreamingJob extends AnomalyDetector {
 
 		@Override
 		public List<String> getEmptyResultValue() {
-			return Collections.singletonList("NA");
+			return Collections.singletonList(AnomalyScoreResult.SENTINEL_VALUE);
 		}
 
 		@Override

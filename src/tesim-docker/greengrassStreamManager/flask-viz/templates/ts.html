@@ -47,6 +47,9 @@
   color: green;
   font: 0.7rem Inconsolata, monospace;
 }
+.badge-warming { color: #8a6d3b; background-color: #fcf8e3; padding: 1px 4px; border-radius: 3px; }
+.badge-error   { color: #a94442; background-color: #f2dede; padding: 1px 4px; border-radius: 3px; }
+.badge-valid   { color: #3c763d; background-color: #dff0d8; padding: 1px 4px; border-radius: 3px; }
 </style>
 <body>
 	<div class="row">
@@ -80,19 +83,22 @@
 			  label: "Anomaly-Stream11",
 			  borderColor: "#3e95cd",
 			  backgroundColor: 'rgba(255, 99, 132, 0.4)',
-			  fill: false
+			  fill: false,
+			  spanGaps: true
 			},{
 			  data: [],
 			  label: "Anomaly-Stream9",
 			  borderColor: "#3e95cd",
 			  backgroundColor: 'rgba(217, 228, 44, 0.4)',
-			  fill: false
+			  fill: false,
+			  spanGaps: true
 			},{
 			  data: [],
 			  label: "Anomaly-Stream6",
 			  borderColor: "#3e95cd",
 			  backgroundColor: 'rgba(21, 212, 202, 0.4)',
-			  fill: false
+			  fill: false,
+			  spanGaps: true
 			}]
 		  },
 		  options: {
@@ -110,14 +116,58 @@
 		const ctx = document.querySelector("#line-chart").getContext('2d');
 		const chart = new Chart(ctx, config);
 		chart.options.animation = false;
+
+		const SENTINEL_STRINGS = new Set(["NA", "N/A", "NULL", "", "-1.0", "-1", "NAN", "NONE"]);
+
+		function safeAnomalyScore(raw) {
+			if (raw === null || raw === undefined) {
+				return { value: null, available: false };
+			}
+			if (typeof raw === "number") {
+				if (!isFinite(raw) || raw < 0) {
+					return { value: null, available: false };
+				}
+				return { value: raw, available: true };
+			}
+			if (typeof raw === "string") {
+				var trimmed = raw.trim();
+				if (SENTINEL_STRINGS.has(trimmed.toUpperCase())) {
+					return { value: null, available: false };
+				}
+				var parsed = parseFloat(trimmed);
+				if (isNaN(parsed) || !isFinite(parsed) || parsed < 0) {
+					return { value: null, available: false };
+				}
+				return { value: parsed, available: true };
+			}
+			return { value: null, available: false };
+		}
+
+		function scoreIsAnomaly(scoreInfo, threshold) {
+			return scoreInfo.available && scoreInfo.value > threshold;
+		}
+
+		function statusBadge(status) {
+			if (!status) return "";
+			var s = String(status).toUpperCase();
+			if (s === "VALID") return '<span class="badge-valid">VALID</span>';
+			if (s.indexOf("COLD") === 0 || s.indexOf("WARM") !== -1)
+				return '<span class="badge-warming">' + status + '</span>';
+			if (s.indexOf("ERROR") !== -1 || s.indexOf("INVALID") !== -1)
+				return '<span class="badge-error">' + status + '</span>';
+			return status;
+		}
 		
 		const fetchData = () => fetch('data')
   			.then(data => data.json())
   			.then(data => {
-  				console.log(createSeries(data));
-    			chart.data.datasets = createSeries(data);
-    			chart.update('none');
-   				setTimeout(fetchData, 5000); // Repeat every 5 sec
+  				chart.data.datasets = createSeries(data);
+  				chart.update('none');
+   				setTimeout(fetchData, 5000);
+  			})
+  			.catch(function (err) {
+  				console.warn('fetch /data error: ' + err);
+  				setTimeout(fetchData, 5000);
   			});
   		const fetchLog = () => fetch('tesim')
   			.then(data => data.text())
@@ -138,26 +188,24 @@
 		Datasets = [{
 			  data: [],
 			  label: "Anomaly-Stream11",
-			  //borderColor: "#3e95cd",
 			  backgroundColor: 'rgba(255, 99, 132, 0.4)',
-			  fill: false
+			  fill: false,
+			  spanGaps: true
 			},{
 			  data: [],
 			  label: "Anomaly-Stream9",
-			  //borderColor: "#3e95cd",
 			  backgroundColor: 'rgba(217, 228, 44, 0.4)',
-			  fill: false
+			  fill: false,
+			  spanGaps: true
 			},{
 			  data: [],
 			  label: "Anomaly-Stream6",
-			  //borderColor: "#3e95cd",
 			  backgroundColor: 'rgba(21, 212, 202, 0.4)',
-			  fill: false
+			  fill: false,
+			  spanGaps: true
 			}];
 		const vizLimit = 50000;
         const createSeries = jsonSeries => {
-    		//jsonSeries.shift();
-    		//jsonSeries.pop();
     		var logContainer = document.getElementById("realtimeLog");
     		var msg = document.getElementById("msgSize");
             logContainer.innerHTML = "";
@@ -174,27 +222,47 @@
             	Datasets[1].data.length +
             	Datasets[2].data.length + " measurements in viz...";
             for (var i = 0; i < jsonSeries.length; i++) {
-            	ts = new Date(parseFloat(jsonSeries[i].proc_time_ms))
-                entry1 = {x: ts.toISOString(), y: jsonSeries[i].anomaly_score_stream_11};
-                entry2 = {x: ts.toISOString(), y: jsonSeries[i].anomaly_score_stream9};
-                entry3 = {x: ts.toISOString(), y: jsonSeries[i].anomaly_score_stream6};
-                Datasets[0].data.push(entry1)
-                Datasets[1].data.push(entry2)
-                Datasets[2].data.push(entry3)
-                marker_start="";
-                marker_end="";
-                if (jsonSeries[i].anomaly_score_stream_11 > 2 
-                		|| jsonSeries[i].anomaly_score_stream9 > 2
-                		|| jsonSeries[i].anomaly_score_stream6 > 2) {
-                	marker_start = "<strong>"
-                	marker_end = "</strong>"
+            	var rec = jsonSeries[i];
+            	var tsMillis = parseFloat(rec.proc_time_ms);
+            	var ts;
+            	if (isNaN(tsMillis) || !isFinite(tsMillis)) {
+            		ts = new Date();
+            	} else {
+            		ts = new Date(tsMillis);
+            	}
+            	var tsIso = ts.toISOString();
+
+            	var s6 = safeAnomalyScore(rec.anomaly_score_stream6);
+            	var s9 = safeAnomalyScore(rec.anomaly_score_stream9);
+            	var s11 = safeAnomalyScore(rec.anomaly_score_stream_11);
+
+            	var status6 = rec["anomaly_score_stream6_status"] || (s6.available ? "VALID" : "COLD_START_WARMING");
+            	var status9 = rec["anomaly_score_stream9_status"] || (s9.available ? "VALID" : "COLD_START_WARMING");
+            	var status11 = rec["anomaly_score_stream_11_status"] || (s11.available ? "VALID" : "COLD_START_WARMING");
+
+                var entry1 = {x: tsIso, y: s11.available ? s11.value : null};
+                var entry2 = {x: tsIso, y: s9.available  ? s9.value  : null};
+                var entry3 = {x: tsIso, y: s6.available  ? s6.value  : null};
+                Datasets[0].data.push(entry1);
+                Datasets[1].data.push(entry2);
+                Datasets[2].data.push(entry3);
+
+                var marker_start = "";
+                var marker_end = "";
+                if (scoreIsAnomaly(s11, 2) || scoreIsAnomaly(s9, 2) || scoreIsAnomaly(s6, 2)) {
+                	marker_start = "<strong>";
+                	marker_end = "</strong>";
                 }
+                var display6 = s6.available  ? s6.value.toFixed(4)  : ("<em>UNAVAILABLE</em> " + statusBadge(status6));
+                var display9 = s9.available  ? s9.value.toFixed(4)  : ("<em>UNAVAILABLE</em> " + statusBadge(status9));
+                var display11 = s11.available ? s11.value.toFixed(4) : ("<em>UNAVAILABLE</em> " + statusBadge(status11));
                 var div = document.createElement("div");
-                div.innerHTML =  marker_start+
-                ts.toISOString() + ' - Anomaly Stream6 : ' + jsonSeries[i].anomaly_score_stream6
-                +' - Anomaly Stream9 : ' + jsonSeries[i].anomaly_score_stream9
-                +' - Anomaly Stream11 : ' + jsonSeries[i].anomaly_score_stream_11
-                +marker_end;
+                div.innerHTML = marker_start +
+                	tsIso +
+                	' - Anomaly Stream6 : '  + display6 +
+                	' - Anomaly Stream9 : '  + display9 +
+                	' - Anomaly Stream11 : ' + display11 +
+                	marker_end;
                 logContainer.prepend(div);
             }
             return Datasets;
@@ -205,7 +273,3 @@
     </script>
 </body>
 </html>
-
-
-
-

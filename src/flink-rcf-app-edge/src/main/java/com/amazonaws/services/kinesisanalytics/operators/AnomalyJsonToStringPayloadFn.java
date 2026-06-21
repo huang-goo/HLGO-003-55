@@ -5,11 +5,13 @@ package com.amazonaws.services.kinesisanalytics.operators;
 
 
 import com.amazonaws.services.kinesisanalytics.StreamingJob;
+import com.amazonaws.services.kinesisanalytics.protocol.AnomalyScoreResult;
 import com.amazonaws.services.timestream.TimestreamPoint;
 import com.amazonaws.services.timestreamwrite.model.MeasureValueType;
 import com.google.common.reflect.TypeToken;
 import com.google.gson.Gson;
 import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
 
 import org.apache.flink.api.common.functions.RichMapFunction;
 import org.apache.flink.api.java.utils.ParameterTool;
@@ -20,6 +22,7 @@ import org.slf4j.LoggerFactory;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -27,22 +30,22 @@ import java.util.Map;
 public class AnomalyJsonToStringPayloadFn extends RichMapFunction<String, String> {
 	protected final ParameterTool parameter;
 	private final Logger logger = LoggerFactory.getLogger(getClass());
+	private transient Gson gson;
 	
 	public AnomalyJsonToStringPayloadFn(ParameterTool parameter) {
     	this.parameter = parameter;
     }
 
-	// create new instance of StreamingJob for running our Forest
 	StreamingJob overallAnomalyRunner1;
 	StreamingJob overallAnomalyRunner2;
 	StreamingJob overallAnomalyRunner3;
 	
-	// use `open`method as RCF initialization
 	@Override
 	public void open(Configuration parameters) throws Exception {
 		overallAnomalyRunner1 = new StreamingJob(parameter);
 		overallAnomalyRunner2 = new StreamingJob(parameter);
 		overallAnomalyRunner3 = new StreamingJob(parameter);
+		gson = new Gson();
 		super.open(parameters);
 	}
 
@@ -51,26 +54,6 @@ public class AnomalyJsonToStringPayloadFn extends RichMapFunction<String, String
 	}
 
 	public static ArrayList<String> tepMeasureVariables(measureTypes val) {
-		
-		//		# Continuous process measurerments XMEAS 1-22
-		//						sampling frequency: 3min
-			
-		//		# Sampled Process Measurements
-		//				*-->Reactor Feed Analysis (Stream 6) XMEAS 23-28
-		//						Sampling Frequency = 0.1 hr (6min)
-		//						Dead Time = 0.1 hr
-		//						Units in Mol %
-						
-		//				*-->Purge Gas Analysis (Stream 9) XMEAS 29-36
-		//						Sampling Frequency = 0.1 hr (6min)
-		//						Dead Time = 0.1 hr
-		//						Units in Mol %
-						
-		//				*--> Product Analysis (Stream 11) XMEAS 37-41
-		//						Sampling Frequency = 0.25 hr (15min)
-		//						Dead Time = 0.25 hr
-		//						Units in Mol %
-
 		ArrayList<String> cont_process_measurements = new ArrayList<String>();
 		ArrayList<String> reactor_feed_analysis_stream6 = new ArrayList<String>();
 		ArrayList<String> purge_gas_analysis_stream9 = new ArrayList<String>();
@@ -97,12 +80,16 @@ public class AnomalyJsonToStringPayloadFn extends RichMapFunction<String, String
 		}
 		return null;
 	}
+
+	private void putAnomalyResult(Map<String, Object> outputMap, String keyPrefix,
+			AnomalyScoreResult result) {
+		outputMap.put(keyPrefix, result.isScoreAvailable() ? result.getScore() : null);
+		outputMap.put(keyPrefix + "_str", result.getScoreAsString());
+		outputMap.put(keyPrefix + "_status", result.getStatusCode());
+		outputMap.put(keyPrefix + "_status_desc", result.getStatusDescription());
+		outputMap.put(keyPrefix + "_available", result.isScoreAvailable());
+	}
 	
-	/*
-	 * use `map`for 
-	 * a) create an overall anomaly value using all double measurement values 
-	 * b) to transform and again `map` the json to create single TimeStream Records
-	 */
 	@Override
 	public String map(String jsonString) {
 			HashMap<String, Object> map = new Gson().fromJson(jsonString,
@@ -111,8 +98,9 @@ public class AnomalyJsonToStringPayloadFn extends RichMapFunction<String, String
 			Map<String, String> analyzedMeasures1 = new HashMap<>(map.size());
 			Map<String, String> analyzedMeasures2 = new HashMap<>(map.size());
 			Map<String, String> analyzedMeasures3 = new HashMap<>(map.size());
-			Map<String, String> timestreamMeasures = new HashMap<>(map.size());
-			timestreamMeasures.put("proc_time_ms", String.valueOf(Instant.now().toEpochMilli()));
+
+			Map<String, Object> outputMap = new LinkedHashMap<>(map.size() + 16);
+			outputMap.put("proc_time_ms", Instant.now().toEpochMilli());
 			
 			ArrayList<String> group1 = tepMeasureVariables(measureTypes.SAMPLED_REACTOR_FEED_STREAM6);
 			ArrayList<String> group2 = tepMeasureVariables(measureTypes.SAMPLED_PURGE_GAS_ANALYSIS_STREAM9);
@@ -131,14 +119,11 @@ public class AnomalyJsonToStringPayloadFn extends RichMapFunction<String, String
 				if(group3.contains(key)) {
 					analyzedMeasures3.put(key, value);
 					}
-				else {
-					timestreamMeasures.put(key, value);
-				}
+				outputMap.put(key, AnomalyScoreResult.safeParseDouble(value, Double.NaN));
+				outputMap.put(key + "_str", value);
 				}
 			
 			
-			// #########
-			// all analyzed measures to Double[]
 			Double[] measureDoubleValues1 = new Double[analyzedMeasures1.size()];
 			int i=0;
 			for (Map.Entry<String, String> entry : analyzedMeasures1.entrySet()) {
@@ -146,17 +131,10 @@ public class AnomalyJsonToStringPayloadFn extends RichMapFunction<String, String
 				measureDoubleValues1[i]=val;
 				i++;
 			}
-			List<String> anomalyScore1 = overallAnomalyRunner1.run(measureDoubleValues1);
-			//logger.info("anomaly "+measureTypes.SAMPLED_REACTOR_FEED_STREAM6+ anomalyScore1.toString());
-			timestreamMeasures.put("anomaly_score_stream6", anomalyScore1.get(0));
+			AnomalyScoreResult anomalyScore1 = overallAnomalyRunner1.run(measureDoubleValues1);
+			putAnomalyResult(outputMap, "anomaly_score_stream6", anomalyScore1);
 			
-			// merge the two measurements hashmaps before creating TimestreamPoints to include all analyzed values
-			timestreamMeasures.putAll(analyzedMeasures1);
 			
-			//#######
-			
-			// #########
-			// all analyzed measures to Double[]
 			Double[] measureDoubleValues2 = new Double[analyzedMeasures2.size()];
 			i=0;
 			for (Map.Entry<String, String> entry : analyzedMeasures2.entrySet()) {
@@ -164,17 +142,10 @@ public class AnomalyJsonToStringPayloadFn extends RichMapFunction<String, String
 				measureDoubleValues2[i]=val;
 				i++;
 			}
-			List<String> anomalyScore2 = overallAnomalyRunner2.run(measureDoubleValues2);
-			//logger.info("anomaly "+measureTypes.SAMPLED_PURGE_GAS_ANALYSIS_STREAM9+ anomalyScore2.toString());
-			timestreamMeasures.put("anomaly_score_stream9", anomalyScore2.get(0));
+			AnomalyScoreResult anomalyScore2 = overallAnomalyRunner2.run(measureDoubleValues2);
+			putAnomalyResult(outputMap, "anomaly_score_stream9", anomalyScore2);
 
-			// merge the two measurements hashmaps before creating TimestreamPoints to include all analyzed values
-			timestreamMeasures.putAll(analyzedMeasures2);
 
-			//#######
-
-			// #########
-			// all analyzed measures to Double[]
 			Double[] measureDoubleValues3 = new Double[analyzedMeasures3.size()];
 			i=0;
 			for (Map.Entry<String, String> entry : analyzedMeasures3.entrySet()) {
@@ -182,17 +153,12 @@ public class AnomalyJsonToStringPayloadFn extends RichMapFunction<String, String
 				measureDoubleValues3[i]=val;
 				i++;
 			}
-			List<String> anomalyScore3 = overallAnomalyRunner3.run(measureDoubleValues3);
-			//logger.info("anomaly "+measureTypes.SAMPLED_PRODUCT_ANALYSIS_STREAM11+ anomalyScore3.toString());
-			timestreamMeasures.put("anomaly_score_stream_11", anomalyScore3.get(0));
+			AnomalyScoreResult anomalyScore3 = overallAnomalyRunner3.run(measureDoubleValues3);
+			putAnomalyResult(outputMap, "anomaly_score_stream_11", anomalyScore3);
 
-			// merge the two measurements hashmaps before creating TimestreamPoints to include all analyzed values
-			timestreamMeasures.putAll(analyzedMeasures3);
 			
 
-			//#######
-			String response =  new Gson().toJson(timestreamMeasures);
-			//logger.info(response);
+			String response = gson.toJson(outputMap);
 			return response;
 		
 	}

@@ -26,12 +26,82 @@ public class TimestreamPoint {
 		this.timeUnit = anotherPoint.timeUnit;
 		this.dimensions = new HashMap<>(anotherPoint.dimensions);
 		this.measureName = measureName;
-		this.measureValueType = measureValueType;
-		this.measureValue = measureValue;
+		ResolvedValue resolved = resolveValueAndType(measureName, measureValue, measureValueType);
+		this.measureValueType = resolved.type;
+		this.measureValue = resolved.value;
 	}
 
 	public TimestreamPoint(TimestreamPoint anotherPoint) {
 		this(anotherPoint, anotherPoint.measureName, anotherPoint.measureValue, anotherPoint.measureValueType);
+	}
+
+	private static class ResolvedValue {
+		final String value;
+		final MeasureValueType type;
+
+		ResolvedValue(String value, MeasureValueType type) {
+			this.value = value;
+			this.type = type;
+		}
+	}
+
+	private static boolean isStatusField(String measureName) {
+		return measureName != null
+				&& (measureName.endsWith("_status")
+				|| measureName.endsWith("_status_desc")
+				|| measureName.endsWith("_available"));
+	}
+
+	private static ResolvedValue resolveValueAndType(String measureName, String rawValue,
+			MeasureValueType hintedType) {
+		String value = rawValue == null ? "" : rawValue;
+		if (isStatusField(measureName)) {
+			return new ResolvedValue(value, MeasureValueType.VARCHAR);
+		}
+		if (hintedType == MeasureValueType.DOUBLE) {
+			try {
+				Double.parseDouble(value);
+				return new ResolvedValue(value, MeasureValueType.DOUBLE);
+			} catch (NumberFormatException e) {
+				return new ResolvedValue(sanitizeForDouble(value), MeasureValueType.DOUBLE);
+			}
+		}
+		if (hintedType == MeasureValueType.VARCHAR) {
+			return new ResolvedValue(value, MeasureValueType.VARCHAR);
+		}
+		try {
+			Double.parseDouble(value);
+			return new ResolvedValue(value, MeasureValueType.DOUBLE);
+		} catch (NumberFormatException e) {
+			return new ResolvedValue(value, MeasureValueType.VARCHAR);
+		}
+	}
+
+	private static String sanitizeForDouble(String value) {
+		if (value == null || value.isEmpty()) {
+			return "-1.0";
+		}
+		String trimmed = value.trim();
+		String upper = trimmed.toUpperCase();
+		switch (upper) {
+			case "NA":
+			case "N/A":
+			case "NULL":
+			case "NAN":
+			case "NONE":
+				return "-1.0";
+			default:
+				try {
+					Double.parseDouble(trimmed);
+					return trimmed;
+				} catch (NumberFormatException e) {
+					return "-1.0";
+				}
+		}
+	}
+
+	public static TimestreamPoint safeCreate(TimestreamPoint anotherPoint, String measureName, String measureValue) {
+		return new TimestreamPoint(anotherPoint, measureName, measureValue, null);
 	}
 
 	public String getMeasureName() {

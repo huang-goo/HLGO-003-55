@@ -9,6 +9,30 @@
 <body>
     <div id="myData"></div>
     <script>
+    const SENTINEL_STRINGS = new Set(["NA", "N/A", "NULL", "", "-1.0", "-1", "NAN", "NONE"]);
+    function safeAnomalyScore(raw) {
+        if (raw === null || raw === undefined) {
+            return { value: null, available: false };
+        }
+        if (typeof raw === "number") {
+            if (!isFinite(raw) || raw < 0) {
+                return { value: null, available: false };
+            }
+            return { value: raw, available: true };
+        }
+        if (typeof raw === "string") {
+            var trimmed = raw.trim();
+            if (SENTINEL_STRINGS.has(trimmed.toUpperCase())) {
+                return { value: null, available: false };
+            }
+            var parsed = parseFloat(trimmed);
+            if (isNaN(parsed) || !isFinite(parsed) || parsed < 0) {
+                return { value: null, available: false };
+            }
+            return { value: parsed, available: true };
+        }
+        return { value: null, available: false };
+    }
     const interval = setInterval(function() {
         fetch('data')
             .then(function (response) {
@@ -24,9 +48,17 @@
             var mainContainer = document.getElementById("myData");
             mainContainer.innerHTML = "";
             for (var i = 0; i < data.length; i++) {
-            	ts = new Date(parseFloat(data[i].proc_time_ms))
+                var rec = data[i];
+                var tsMillis = parseFloat(rec.proc_time_ms);
+                var ts = isNaN(tsMillis) ? new Date() : new Date(tsMillis);
+                var s = safeAnomalyScore(rec.anomaly_score_stream_11);
+                var status = rec["anomaly_score_stream_11_status"] ||
+                    (s.available ? "VALID" : "COLD_START_WARMING");
+                var display = s.available
+                    ? s.value.toFixed(4)
+                    : ("UNAVAILABLE (" + status + ")");
                 var div = document.createElement("div");
-                div.innerHTML =  ts.toISOString() + ' - Anomaly Stream11 : ' + data[i].anomaly_score_stream_11;
+                div.innerHTML =  ts.toISOString() + ' - Anomaly Stream11 : ' + display;
                 mainContainer.prepend(div);
             }
         }

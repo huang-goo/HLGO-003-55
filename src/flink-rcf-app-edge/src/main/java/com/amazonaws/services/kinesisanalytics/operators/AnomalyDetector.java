@@ -11,6 +11,7 @@ import org.apache.flink.api.java.utils.ParameterTool;
 import com.amazon.randomcutforest.RandomCutForest;
 import com.amazon.randomcutforest.runner.LineTransformer;
 import com.amazon.randomcutforest.util.ShingleBuilder;
+import com.amazonaws.services.kinesisanalytics.protocol.AnomalyScoreResult;
 
 public class AnomalyDetector {
     protected final ParameterTool parameter;
@@ -25,7 +26,7 @@ public class AnomalyDetector {
         this.algorithmInitializer = algorithmInitializer;
     }
   
-    public List<String> run(Double[] values) {
+    public AnomalyScoreResult run(Double[] values) {
             if (pointBuffer == null) {
                 prepareAlgorithm(values.length);
             }
@@ -50,7 +51,7 @@ public class AnomalyDetector {
         algorithm = algorithmInitializer.apply(forest);
     }
    
-    protected List<String> processLine(Double[] values) {
+    protected AnomalyScoreResult processLine(Double[] values) {
         if (values.length != pointBuffer.length) {
             throw new IllegalArgumentException(
                     String.format("Wrong number of values. Exected %d but found %d.",
@@ -60,15 +61,21 @@ public class AnomalyDetector {
         addPoint(values);
         shingleBuilder.addPoint(pointBuffer);
 
-        List<String> result;
         if (shingleBuilder.isFull()) {
             shingleBuilder.getShingle(shingleBuffer);
-            result = algorithm.getResultValues(shingleBuffer);
+            List<String> result = algorithm.getResultValues(shingleBuffer);
+            if (result == null || result.isEmpty()) {
+                return AnomalyScoreResult.modelError();
+            }
+            try {
+                double score = Double.parseDouble(result.get(0));
+                return AnomalyScoreResult.valid(score);
+            } catch (NumberFormatException e) {
+                return AnomalyScoreResult.modelError();
+            }
         } else {
-            result = algorithm.getEmptyResultValue();
+            return AnomalyScoreResult.coldStart();
         }
-
-		return result;
     }
 
    
